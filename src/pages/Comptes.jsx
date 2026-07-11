@@ -1,8 +1,15 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { getProfile } from '../lib/profiles'
-import { format, parseISO, differenceInDays, getDate } from 'date-fns'
+import { format, parseISO, getDate } from 'date-fns'
 import { fr } from 'date-fns/locale'
+
+const PIN_DURATIONS = [
+  { label: '1 jour', hours: 24 },
+  { label: '3 jours', hours: 72 },
+  { label: '7 jours', hours: 168 },
+  { label: '30 jours', hours: 720 },
+]
 
 export default function Comptes({ userId }) {
   const [depenses, setDepenses] = useState([])
@@ -12,6 +19,7 @@ export default function Comptes({ userId }) {
   const [montantInput, setMontantInput] = useState('')
   const [newEch, setNewEch] = useState({ label: '', montant: '', jour: '' })
   const [loading, setLoading] = useState(true)
+  const [pinPicker, setPinPicker] = useState(null) // echeance id showing duration picker
 
   useEffect(() => {
     fetchAll()
@@ -64,9 +72,25 @@ export default function Comptes({ userId }) {
     await supabase.from('echeances').delete().eq('id', id)
   }
 
-  // J-5 alerts
+  async function pinEcheanceDashboard(ech, hours) {
+    await supabase.from('echeances').update({
+      pinned_dashboard: true,
+      pin_duration_hours: hours,
+      pin_started_at: new Date().toISOString()
+    }).eq('id', ech.id)
+    setPinPicker(null)
+  }
+
+  async function unpinEcheanceDashboard(ech) {
+    await supabase.from('echeances').update({
+      pinned_dashboard: false, pin_duration_hours: null, pin_started_at: null
+    }).eq('id', ech.id)
+  }
+
   const today = new Date()
   const todayDay = getDate(today)
+
+  // J-5 alerts
   const alerts = echeances.filter(e => {
     if (!e.actif) return false
     let diff = e.jour_du_mois - todayDay
@@ -85,14 +109,23 @@ export default function Comptes({ userId }) {
 
   const total = depenses.reduce((s, d) => s + parseFloat(d.montant), 0)
 
-  if (loading) return <div className="p-6 text-center text-gray-400">Chargement¦</div>
+  if (loading) return <div className="p-6 text-center text-gray-400">Chargement…</div>
 
   return (
     <div className="p-4 page-enter">
 
+      {/* Floating balance */}
+      <div className="sticky top-0 z-5 -mx-4 px-4 py-3 mb-3"
+        style={{ background: 'linear-gradient(to bottom, #FAF6F0 80%, transparent)' }}>
+        <div className="bg-white rounded-2xl border border-stone-100 px-4 py-3 flex justify-between items-center shadow-sm">
+          <span className="text-sm text-gray-500">Solde commun</span>
+          <span className="text-2xl font-semibold text-nid-warm">{total.toFixed(2)} €</span>
+        </div>
+      </div>
+
       {/* J-5 Alerts */}
       {alerts.length > 0 && (
-        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-4">
+        <div className="bg-amber-50 border border-amber-200 rounded-2xl p-4 mb-3">
           <div className="flex items-center gap-2 mb-2">
             <span className="text-lg pulse">⏰</span>
             <span className="text-sm font-semibold text-amber-800">Prélèvements à venir</span>
@@ -110,7 +143,7 @@ export default function Comptes({ userId }) {
                   <span className="text-xs px-2 py-0.5 rounded-full bg-amber-200 text-amber-800">
                     {diff === 0 ? "Aujourd'hui" : `J-${diff}`}
                   </span>
-                  <span className="text-sm font-semibold text-amber-900">{parseFloat(e.montant).toFixed(2)} ₼</span>
+                  <span className="text-sm font-semibold text-amber-900">{parseFloat(e.montant).toFixed(2)} €</span>
                 </div>
               </div>
             )
@@ -120,7 +153,7 @@ export default function Comptes({ userId }) {
 
       {/* Tabs */}
       <div className="flex gap-2 mb-4">
-        {[{ id: 'depenses', label: 'Dépenses communes' }, { id: 'echeances', label: 'Échéances récurrentes' }].map(t => (
+        {[{ id: 'depenses', label: 'Dépenses' }, { id: 'echeances', label: 'Échéances' }].map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
             className="flex-1 py-2.5 rounded-xl text-sm font-medium border transition-all"
             style={tab === t.id
@@ -133,10 +166,6 @@ export default function Comptes({ userId }) {
 
       {tab === 'depenses' && (
         <>
-          <div className="flex justify-between items-center bg-white rounded-xl border border-stone-100 px-4 py-3 mb-4">
-            <span className="text-sm text-gray-500">Total commun</span>
-            <span className="text-xl font-semibold text-nid-warm">{total.toFixed(2)} ₼</span>
-          </div>
           <div className="bg-white rounded-2xl border border-stone-100 p-4 mb-4">
             <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Ajouter</div>
             <input value={labelInput} onChange={e => setLabelInput(e.target.value)}
@@ -144,7 +173,7 @@ export default function Comptes({ userId }) {
               className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm mb-2 focus:outline-none focus:border-nid-accent" />
             <div className="flex gap-2">
               <input value={montantInput} onChange={e => setMontantInput(e.target.value)}
-                type="number" placeholder="Montant ₼" step="0.01"
+                type="number" placeholder="Montant €" step="0.01"
                 className="flex-1 border border-stone-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-nid-accent"
                 onKeyDown={e => e.key === 'Enter' && addDepense()} />
               <button onClick={addDepense}
@@ -174,7 +203,7 @@ export default function Comptes({ userId }) {
                       </div>
                     </div>
                     <div className="text-lg font-semibold ml-4" style={{ color: '#8B5E3C' }}>
-                      {parseFloat(dep.montant).toFixed(2)} ₼
+                      {parseFloat(dep.montant).toFixed(2)} €
                     </div>
                   </div>
                   <div className="flex gap-2 mt-3">
@@ -200,12 +229,12 @@ export default function Comptes({ userId }) {
       {tab === 'echeances' && (
         <>
           <div className="bg-white rounded-2xl border border-stone-100 p-4 mb-4">
-            <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Nouvelle échéance réoccurrente</div>
+            <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Nouvelle échéance</div>
             <input value={newEch.label} onChange={e => setNewEch(n => ({ ...n, label: e.target.value }))}
               placeholder="Libellé (ex : EDF)" className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm mb-2 focus:outline-none focus:border-nid-accent" />
             <div className="flex gap-2">
               <input value={newEch.montant} onChange={e => setNewEch(n => ({ ...n, montant: e.target.value }))}
-                type="number" placeholder="Montant ₼"
+                type="number" placeholder="Montant €"
                 className="flex-1 border border-stone-200 rounded-xl px-3 py-2.5 text-sm focus:outline-none focus:border-nid-accent" />
               <input value={newEch.jour} onChange={e => setNewEch(n => ({ ...n, jour: e.target.value }))}
                 type="number" min="1" max="31" placeholder="Jour"
@@ -223,24 +252,56 @@ export default function Comptes({ userId }) {
                 diff = dim - todayDay + e.jour_du_mois
               }
               const isAlert = diff <= 5
+              const isPinnedDash = e.pinned_dashboard
               return (
                 <div key={e.id} className="bg-white rounded-2xl border p-4"
-                  style={{ borderColor: isAlert && e.actif ? '#FCD34D' : '#F0EAE0', opacity: e.actif ? 1 : 0.5 }}>
+                  style={{ borderColor: isAlert && e.actif ? '#FCD34D' : isPinnedDash ? '#C4873B' : '#F0EAE0', opacity: e.actif ? 1 : 0.5 }}>
                   <div className="flex justify-between items-center">
                     <div>
                       <div className="flex items-center gap-2">
+                        {isPinnedDash && <span className="text-sm">📌</span>}
                         <span className="text-sm font-semibold text-gray-800">{e.label}</span>
                         {isAlert && e.actif && <span className="text-xs px-2 py-0.5 rounded-full bg-amber-100 text-amber-700 pulse">J-{diff}</span>}
                       </div>
                       <div className="text-xs text-gray-400 mt-0.5">Le {e.jour_du_mois} de chaque mois</div>
                     </div>
                     <div className="flex items-center gap-3">
-                      <span className="font-semibold text-nid-warm">{parseFloat(e.montant).toFixed(2)} ₼</span>
+                      <span className="font-semibold text-nid-warm">{parseFloat(e.montant).toFixed(2)} €</span>
                       <button onClick={() => toggleEcheance(e)}
                         className={`toggle-switch ${e.actif ? 'on' : ''}`} />
                     </div>
                   </div>
-                  <button onClick={() => deleteEcheance(e.id)} className="mt-2 text-xs text-red-400">Supprimer</button>
+                  <div className="flex gap-2 mt-3">
+                    {isPinnedDash ? (
+                      <button onClick={() => unpinEcheanceDashboard(e)}
+                        className="flex-1 py-1.5 text-xs rounded-lg border border-amber-200 text-amber-700 bg-amber-50 active:bg-amber-100">
+                        Retirer du tableau de bord
+                      </button>
+                    ) : (
+                      <button onClick={() => setPinPicker(pinPicker === e.id ? null : e.id)}
+                        className="flex-1 py-1.5 text-xs rounded-lg border border-stone-200 text-gray-500 bg-stone-50 active:bg-stone-100">
+                        📌 Épingler sur le tableau de bord
+                      </button>
+                    )}
+                    <button onClick={() => deleteEcheance(e.id)}
+                      className="py-1.5 px-3 text-xs rounded-lg border border-red-100 text-red-400 bg-red-50 active:bg-red-100">
+                      ✕
+                    </button>
+                  </div>
+                  {/* Duration picker */}
+                  {pinPicker === e.id && (
+                    <div className="mt-3 pt-3 border-t border-stone-100">
+                      <div className="text-xs text-gray-400 mb-2">Durée d'affichage sur le tableau de bord :</div>
+                      <div className="flex flex-wrap gap-2">
+                        {PIN_DURATIONS.map(d => (
+                          <button key={d.hours} onClick={() => pinEcheanceDashboard(e, d.hours)}
+                            className="px-3 py-1.5 text-xs rounded-lg border border-stone-200 bg-white text-gray-600 active:bg-stone-100">
+                            {d.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )
             })}
