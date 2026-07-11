@@ -8,6 +8,7 @@ export default function Dashboard({ userId, onNavigate }) {
   const [depenses, setDepenses] = useState([])
   const [echeances, setEcheances] = useState([])
   const [messages, setMessages] = useState([])
+  const [soldeInitial, setSoldeInitial] = useState(0)
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -15,26 +16,31 @@ export default function Dashboard({ userId, onNavigate }) {
     const ch1 = supabase.channel('dash-dep').on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, fetchAll).subscribe()
     const ch2 = supabase.channel('dash-ech').on('postgres_changes', { event: '*', schema: 'public', table: 'echeances' }, fetchAll).subscribe()
     const ch3 = supabase.channel('dash-msg').on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, fetchAll).subscribe()
-    return () => { supabase.removeChannel(ch1); supabase.removeChannel(ch2); supabase.removeChannel(ch3) }
+    const ch4 = supabase.channel('dash-cfg').on('postgres_changes', { event: '*', schema: 'public', table: 'compte_config' }, fetchAll).subscribe()
+    return () => { supabase.removeChannel(ch1); supabase.removeChannel(ch2); supabase.removeChannel(ch3); supabase.removeChannel(ch4) }
   }, [])
 
   async function fetchAll() {
-    const [{ data: d }, { data: e }, { data: m }] = await Promise.all([
+    const [{ data: d }, { data: e }, { data: m }, { data: c }] = await Promise.all([
       supabase.from('depenses').select('*').order('created_at', { ascending: false }),
       supabase.from('echeances').select('*').order('jour_du_mois'),
       supabase.from('messages').select('*').eq('pinned', true).order('pin_started_at', { ascending: false }),
+      supabase.from('compte_config').select('*').eq('id', 'main').single(),
     ])
     if (d) setDepenses(d)
     if (e) setEcheances(e)
     if (m) setMessages(m)
+    if (c) setSoldeInitial(parseFloat(c.solde_initial) || 0)
     setLoading(false)
   }
 
   const now = new Date()
   const todayDay = getDate(now)
 
-  // Account balance
-  const total = depenses.reduce((s, d) => s + parseFloat(d.montant), 0)
+  // Account balance: solde initial + revenus - dépenses
+  const totalRevenus = depenses.filter(d => d.type === 'revenu').reduce((s, d) => s + parseFloat(d.montant), 0)
+  const totalDepenses = depenses.filter(d => d.type === 'depense' || !d.type).reduce((s, d) => s + parseFloat(d.montant), 0)
+  const solde = soldeInitial + totalRevenus - totalDepenses
   const pinnedDeps = depenses.filter(d => d.pinned)
 
   // Next échéance
@@ -94,8 +100,13 @@ export default function Dashboard({ userId, onNavigate }) {
           <button onClick={() => onNavigate('comptes')}
             className="text-xs text-nid-warm font-medium">Voir détails →</button>
         </div>
-        <div className="text-3xl font-semibold text-nid-warm">{total.toFixed(2)} €</div>
-        <div className="text-xs text-gray-400 mt-1">Total des dépenses communes</div>
+        <div className={`text-3xl font-semibold ${solde >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
+          {solde >= 0 ? '+' : ''}{solde.toFixed(2)} €
+        </div>
+        <div className="flex gap-3 text-xs text-gray-400 mt-1">
+          <span className="text-emerald-500">▲ {totalRevenus.toFixed(2)} €</span>
+          <span className="text-red-400">▼ {totalDepenses.toFixed(2)} €</span>
+        </div>
       </div>
 
       {/* Prochaine échéance */}
