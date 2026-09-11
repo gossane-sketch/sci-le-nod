@@ -73,16 +73,26 @@ export default function Comptes({ userId }) {
   async function saveSoldeInitial() {
     const val = parseFloat(soldeInput)
     if (isNaN(val)) return
-    await supabase.from('compte_config').upsert({ id: 'main', solde_initial: val, updated_at: new Date().toISOString() })
+    const { error } = await supabase.from('compte_config').upsert(
+      { id: 'main', solde_initial: val, updated_at: new Date().toISOString() },
+      { onConflict: 'id' }
+    )
+    if (error) { console.error('saveSoldeInitial error:', error); alert('Erreur: ' + error.message); return }
     setEditSolde(false)
+    fetchAll()
   }
 
   async function saveUserMensuel(uid) {
     const val = parseFloat(configInput)
     if (isNaN(val)) return
-    await supabase.from('versement_config').upsert({ user_id: uid, montant_mensuel: val })
+    const { error } = await supabase.from('versement_config').upsert(
+      { user_id: uid, montant_mensuel: val },
+      { onConflict: 'user_id' }
+    )
+    if (error) { console.error('saveUserMensuel error:', error); alert('Erreur: ' + error.message); return }
     setEditingConfig(null)
     setConfigInput('')
+    fetchAll()
   }
 
   // --- Mouvements ---
@@ -109,11 +119,12 @@ export default function Comptes({ userId }) {
     return versements.find(v => v.user_id === uid && v.mois === mois)
   }
 
-  function openVersementForm(uid) {
+  async function openVersementForm(uid) {
     const existing = getVersementForMois(uid, versMois)
     if (existing) {
       // Déjà payé → supprimer
-      supabase.from('versements').delete().eq('id', existing.id)
+      await supabase.from('versements').delete().eq('id', existing.id)
+      fetchAll()
       return
     }
     setVersementForm({
@@ -127,13 +138,15 @@ export default function Comptes({ userId }) {
     if (!versementForm) return
     const montant = parseFloat(versementForm.montant)
     if (isNaN(montant) || montant <= 0) return
-    await supabase.from('versements').insert({
+    const { error } = await supabase.from('versements').insert({
       user_id: versementForm.user_id,
       mois: versMois,
       montant,
       date_versement: versementForm.date || null
     })
+    if (error) { console.error('submitVersement error:', error); alert('Erreur: ' + error.message); return }
     setVersementForm(null)
+    fetchAll()
   }
 
   // Mois navigation
