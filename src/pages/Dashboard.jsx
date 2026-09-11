@@ -8,6 +8,7 @@ export default function Dashboard({ userId, onNavigate }) {
   const [depenses, setDepenses] = useState([])
   const [echeances, setEcheances] = useState([])
   const [messages, setMessages] = useState([])
+  const [versements, setVersements] = useState([])
   const [soldeInitial, setSoldeInitial] = useState(0)
   const [loading, setLoading] = useState(true)
 
@@ -17,30 +18,34 @@ export default function Dashboard({ userId, onNavigate }) {
     const ch2 = supabase.channel('dash-ech').on('postgres_changes', { event: '*', schema: 'public', table: 'echeances' }, fetchAll).subscribe()
     const ch3 = supabase.channel('dash-msg').on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, fetchAll).subscribe()
     const ch4 = supabase.channel('dash-cfg').on('postgres_changes', { event: '*', schema: 'public', table: 'compte_config' }, fetchAll).subscribe()
-    return () => { supabase.removeChannel(ch1); supabase.removeChannel(ch2); supabase.removeChannel(ch3); supabase.removeChannel(ch4) }
+    const ch5 = supabase.channel('dash-vers').on('postgres_changes', { event: '*', schema: 'public', table: 'versements' }, fetchAll).subscribe()
+    return () => { supabase.removeChannel(ch1); supabase.removeChannel(ch2); supabase.removeChannel(ch3); supabase.removeChannel(ch4); supabase.removeChannel(ch5) }
   }, [])
 
   async function fetchAll() {
-    const [{ data: d }, { data: e }, { data: m }, { data: c }] = await Promise.all([
+    const [r1, r2, r3, r4, r5] = await Promise.all([
       supabase.from('depenses').select('*').order('created_at', { ascending: false }),
       supabase.from('echeances').select('*').order('jour_du_mois'),
       supabase.from('messages').select('*').eq('pinned', true).order('pin_started_at', { ascending: false }),
-      supabase.from('compte_config').select('*').eq('id', 'main').single(),
+      supabase.from('compte_config').select('*').eq('id', 'main').maybeSingle(),
+      supabase.from('versements').select('*'),
     ])
-    if (d) setDepenses(d)
-    if (e) setEcheances(e)
-    if (m) setMessages(m)
-    if (c) setSoldeInitial(parseFloat(c.solde_initial) || 0)
+    if (r1.data) setDepenses(r1.data)
+    if (r2.data) setEcheances(r2.data)
+    if (r3.data) setMessages(r3.data)
+    if (r4.data) setSoldeInitial(parseFloat(r4.data.solde_initial) || 0)
+    if (r5.data) setVersements(r5.data)
     setLoading(false)
   }
 
   const now = new Date()
   const todayDay = getDate(now)
 
-  // Account balance: solde initial + revenus - dépenses
-  const totalRevenus = depenses.filter(d => d.type === 'revenu').reduce((s, d) => s + parseFloat(d.montant), 0)
-  const totalDepenses = depenses.filter(d => d.type === 'depense' || !d.type).reduce((s, d) => s + parseFloat(d.montant), 0)
-  const solde = soldeInitial + totalRevenus - totalDepenses
+  // Account balance: solde initial + versements + revenus - dépenses
+  const totalRevenus = depenses.filter(d => d.type === 'revenu').reduce((s, d) => s + parseFloat(d.montant || 0), 0)
+  const totalDepenses = depenses.filter(d => d.type === 'depense' || !d.type).reduce((s, d) => s + parseFloat(d.montant || 0), 0)
+  const totalVersements = versements.reduce((s, v) => s + parseFloat(v.montant || 0), 0)
+  const solde = soldeInitial + totalVersements + totalRevenus - totalDepenses
   const pinnedDeps = depenses.filter(d => d.pinned)
 
   // Next échéance
@@ -103,9 +108,10 @@ export default function Dashboard({ userId, onNavigate }) {
         <div className={`text-3xl font-semibold ${solde >= 0 ? 'text-emerald-600' : 'text-red-500'}`}>
           {solde >= 0 ? '+' : ''}{solde.toFixed(2)} €
         </div>
-        <div className="flex gap-3 text-xs text-gray-400 mt-1">
-          <span className="text-emerald-500">▲ {totalRevenus.toFixed(2)} €</span>
-          <span className="text-red-400">▼ {totalDepenses.toFixed(2)} €</span>
+        <div className="flex gap-3 text-xs text-gray-400 mt-1 flex-wrap">
+          <span className="text-blue-500">⬡ Versements {totalVersements.toFixed(2)} €</span>
+          <span className="text-emerald-500">▲ Revenus {totalRevenus.toFixed(2)} €</span>
+          <span className="text-red-400">▼ Dépenses {totalDepenses.toFixed(2)} €</span>
         </div>
       </div>
 

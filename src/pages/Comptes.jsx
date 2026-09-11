@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
-import { getProfile } from '../lib/profiles'
+import { getProfile, PROFILES, MONTHS_FR } from '../lib/profiles'
 import { format, parseISO, getDate } from 'date-fns'
 import { fr } from 'date-fns/locale'
 
@@ -14,43 +14,61 @@ const PIN_DURATIONS = [
 export default function Comptes({ userId }) {
   const [mouvements, setMouvements] = useState([])
   const [echeances, setEcheances] = useState([])
+  const [versements, setVersements] = useState([])
   const [soldeInitial, setSoldeInitial] = useState(0)
+  const [versementMensuel, setVersementMensuel] = useState(0)
   const [editSolde, setEditSolde] = useState(false)
+  const [editVersement, setEditVersement] = useState(false)
   const [soldeInput, setSoldeInput] = useState('')
+  const [versementInput, setVersementInput] = useState('')
   const [tab, setTab] = useState('mouvements')
-  const [subTab, setSubTab] = useState('tous') // tous | revenus | depenses
+  const [subTab, setSubTab] = useState('tous')
   const [labelInput, setLabelInput] = useState('')
   const [montantInput, setMontantInput] = useState('')
   const [typeInput, setTypeInput] = useState('depense')
   const [newEch, setNewEch] = useState({ label: '', montant: '', jour: '' })
   const [loading, setLoading] = useState(true)
   const [pinPicker, setPinPicker] = useState(null)
+  const [versMois, setVersMois] = useState(format(new Date(), 'yyyy-MM'))
 
   useEffect(() => {
     fetchAll()
-    const ch1 = supabase.channel('dep2').on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, fetchAll).subscribe()
-    const ch2 = supabase.channel('ech2').on('postgres_changes', { event: '*', schema: 'public', table: 'echeances' }, fetchAll).subscribe()
-    const ch3 = supabase.channel('cfg').on('postgres_changes', { event: '*', schema: 'public', table: 'compte_config' }, fetchAll).subscribe()
-    return () => { supabase.removeChannel(ch1); supabase.removeChannel(ch2); supabase.removeChannel(ch3) }
+    const ch1 = supabase.channel('dep3').on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, fetchAll).subscribe()
+    const ch2 = supabase.channel('ech3').on('postgres_changes', { event: '*', schema: 'public', table: 'echeances' }, fetchAll).subscribe()
+    const ch3 = supabase.channel('cfg3').on('postgres_changes', { event: '*', schema: 'public', table: 'compte_config' }, fetchAll).subscribe()
+    const ch4 = supabase.channel('vers3').on('postgres_changes', { event: '*', schema: 'public', table: 'versements' }, fetchAll).subscribe()
+    return () => { supabase.removeChannel(ch1); supabase.removeChannel(ch2); supabase.removeChannel(ch3); supabase.removeChannel(ch4) }
   }, [])
 
   async function fetchAll() {
-    const [{ data: d }, { data: e }, { data: c }] = await Promise.all([
+    const [r1, r2, r3, r4] = await Promise.all([
       supabase.from('depenses').select('*').order('created_at', { ascending: false }),
       supabase.from('echeances').select('*').order('jour_du_mois'),
-      supabase.from('compte_config').select('*').eq('id', 'main').single(),
+      supabase.from('compte_config').select('*').eq('id', 'main').maybeSingle(),
+      supabase.from('versements').select('*').order('created_at', { ascending: false }),
     ])
-    if (d) setMouvements(d)
-    if (e) setEcheances(e)
-    if (c) setSoldeInitial(parseFloat(c.solde_initial) || 0)
+    if (r1.data) setMouvements(r1.data)
+    if (r2.data) setEcheances(r2.data)
+    if (r3.data) {
+      setSoldeInitial(parseFloat(r3.data.solde_initial) || 0)
+      setVersementMensuel(parseFloat(r3.data.versement_mensuel) || 0)
+    }
+    if (r4.data) setVersements(r4.data)
     setLoading(false)
   }
 
   // Calcul du solde
-  const totalRevenus = mouvements.filter(m => m.type === 'revenu').reduce((s, m) => s + parseFloat(m.montant), 0)
-  const totalDepenses = mouvements.filter(m => m.type === 'depense' || !m.type).reduce((s, m) => s + parseFloat(m.montant), 0)
-  const solde = soldeInitial + totalRevenus - totalDepenses
+  const totalRevenus = mouvements
+    .filter(m => m.type === 'revenu')
+    .reduce((s, m) => s + parseFloat(m.montant || 0), 0)
+  const totalDepenses = mouvements
+    .filter(m => m.type === 'depense' || !m.type)
+    .reduce((s, m) => s + parseFloat(m.montant || 0), 0)
+  const totalVersements = versements
+    .reduce((s, v) => s + parseFloat(v.montant || 0), 0)
+  const solde = soldeInitial + totalVersements + totalRevenus - totalDepenses
 
+  // --- Config ---
   async function saveSoldeInitial() {
     const val = parseFloat(soldeInput)
     if (isNaN(val)) return
@@ -58,6 +76,14 @@ export default function Comptes({ userId }) {
     setEditSolde(false)
   }
 
+  async function saveVersementMensuel() {
+    const val = parseFloat(versementInput)
+    if (isNaN(val)) return
+    await supabase.from('compte_config').upsert({ id: 'main', versement_mensuel: val, updated_at: new Date().toISOString() })
+    setEditVersement(false)
+  }
+
+  // --- Mouvements ---
   async function addMouvement() {
     if (!labelInput.trim() || !montantInput) return
     await supabase.from('depenses').insert({
@@ -76,6 +102,40 @@ export default function Comptes({ userId }) {
     await supabase.from('depenses').delete().eq('id', id)
   }
 
+  // --- Versements ---
+  function getVersementForMois(uid, mois) {
+    return versements.find(v => v.user_id === uid && v.mois === mois)
+  }
+
+  async function toggleVersement(uid, mois) {
+    const existing = getVersementForMois(uid, mois)
+    if (existing) {
+      await supabase.from('versements').delete().eq('id', existing.id)
+    } else {
+      await supabase.from('versements').insert({
+        user_id: uid, mois, montant: versementMensuel
+      })
+    }
+  }
+
+  // Mois navigation
+  function shiftMois(delta) {
+    const [y, m] = versMois.split('-').map(Number)
+    const d = new Date(y, m - 1 + delta, 1)
+    setVersMois(format(d, 'yyyy-MM'))
+  }
+  const versMoisLabel = (() => {
+    const [y, m] = versMois.split('-').map(Number)
+    return `${MONTHS_FR[m - 1]} ${y}`
+  })()
+  const versementsDuMois = PROFILES.map(p => ({
+    profile: p,
+    versement: getVersementForMois(p.id, versMois)
+  }))
+  const totalMois = versementsDuMois.filter(v => v.versement).reduce((s, v) => s + parseFloat(v.versement.montant || 0), 0)
+  const attenduMois = versementMensuel * PROFILES.length
+
+  // --- Échéances ---
   async function addEcheance() {
     if (!newEch.label || !newEch.montant || !newEch.jour) return
     await supabase.from('echeances').insert({
@@ -146,16 +206,24 @@ export default function Comptes({ userId }) {
               {solde >= 0 ? '+' : ''}{solde.toFixed(2)} €
             </span>
           </div>
-          <div className="flex justify-between text-xs text-gray-400 border-t border-stone-50 pt-2">
+          <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-gray-400 border-t border-stone-50 pt-2">
             <div className="flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-stone-300" />
               Départ : {soldeInitial.toFixed(2)} €
               <button onClick={() => { setEditSolde(!editSolde); setSoldeInput(String(soldeInitial)) }}
-                className="ml-1 text-nid-warm underline">modifier</button>
+                className="ml-0.5 text-nid-warm">✎</button>
             </div>
-            <div className="flex gap-3">
-              <span className="text-emerald-500">▲ {totalRevenus.toFixed(2)} €</span>
-              <span className="text-red-400">▼ {totalDepenses.toFixed(2)} €</span>
+            <div className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-blue-400" />
+              Versements : {totalVersements.toFixed(2)} €
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-400" />
+              Revenus : {totalRevenus.toFixed(2)} €
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-red-400" />
+              Dépenses : {totalDepenses.toFixed(2)} €
             </div>
           </div>
           {editSolde && (
@@ -199,8 +267,12 @@ export default function Comptes({ userId }) {
       )}
 
       {/* Onglets principaux */}
-      <div className="flex gap-2 mb-4">
-        {[{ id: 'mouvements', label: 'Mouvements' }, { id: 'echeances', label: 'Échéances' }].map(t => (
+      <div className="flex gap-1.5 mb-4">
+        {[
+          { id: 'mouvements', label: 'Mouvements' },
+          { id: 'versements', label: 'Versements' },
+          { id: 'echeances', label: 'Échéances' },
+        ].map(t => (
           <button key={t.id} onClick={() => setTab(t.id)}
             className="flex-1 py-2.5 rounded-xl text-sm font-medium border transition-all"
             style={tab === t.id
@@ -211,13 +283,11 @@ export default function Comptes({ userId }) {
         ))}
       </div>
 
+      {/* ===================== MOUVEMENTS ===================== */}
       {tab === 'mouvements' && (
         <>
-          {/* Ajout mouvement */}
           <div className="bg-white rounded-2xl border border-stone-100 p-4 mb-4">
             <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-3">Nouveau mouvement</div>
-
-            {/* Type toggle */}
             <div className="flex gap-2 mb-3">
               <button onClick={() => setTypeInput('revenu')}
                 className="flex-1 py-2 rounded-xl text-sm font-medium border transition-all"
@@ -234,9 +304,8 @@ export default function Comptes({ userId }) {
                 ▼ Dépense
               </button>
             </div>
-
             <input value={labelInput} onChange={e => setLabelInput(e.target.value)}
-              placeholder={typeInput === 'revenu' ? 'Libellé (ex : versement José)' : 'Libellé (ex : taxe foncière)'}
+              placeholder={typeInput === 'revenu' ? 'Libellé (ex : loyer perçu)' : 'Libellé (ex : taxe foncière)'}
               className="w-full border border-stone-200 rounded-xl px-3 py-2.5 text-sm mb-2 focus:outline-none focus:border-nid-accent" />
             <div className="flex gap-2">
               <input value={montantInput} onChange={e => setMontantInput(e.target.value)}
@@ -249,12 +318,11 @@ export default function Comptes({ userId }) {
             </div>
           </div>
 
-          {/* Filtre sous-onglets */}
           <div className="flex gap-1 mb-3">
             {[
               { id: 'tous', label: 'Tous' },
-              { id: 'revenus', label: `▲ Revenus (${totalRevenus.toFixed(0)} €)` },
-              { id: 'depenses', label: `▼ Dépenses (${totalDepenses.toFixed(0)} €)` },
+              { id: 'revenus', label: `▲ Revenus` },
+              { id: 'depenses', label: `▼ Dépenses` },
             ].map(s => (
               <button key={s.id} onClick={() => setSubTab(s.id)}
                 className="flex-1 py-1.5 rounded-lg text-xs font-medium transition"
@@ -266,25 +334,21 @@ export default function Comptes({ userId }) {
             ))}
           </div>
 
-          {/* Liste mouvements */}
           <div className="space-y-2">
             {sorted.map(m => {
               const prof = getProfile(m.par)
               const isRevenu = m.type === 'revenu'
               return (
                 <div key={m.id} className="bg-white rounded-2xl border p-4 transition"
-                  style={{ borderColor: m.pinned ? '#C4873B' : '#F0EAE0', borderLeftWidth: m.pinned ? 3 : 1,
-                           borderLeftColor: m.pinned ? '#C4873B' : isRevenu ? '#059669' : '#F0EAE0' }}>
+                  style={{
+                    borderColor: m.pinned ? '#C4873B' : '#F0EAE0',
+                    borderLeftWidth: 3,
+                    borderLeftColor: m.pinned ? '#C4873B' : isRevenu ? '#059669' : '#EF4444'
+                  }}>
                   <div className="flex justify-between items-start">
                     <div className="flex-1">
                       <div className="flex items-center gap-2">
                         {m.pinned && <span className="text-sm">📌</span>}
-                        <span className="text-xs px-1.5 py-0.5 rounded font-medium"
-                          style={isRevenu
-                            ? { background: '#ECFDF5', color: '#059669' }
-                            : { background: '#FEF2F2', color: '#DC2626' }}>
-                          {isRevenu ? '▲' : '▼'}
-                        </span>
                         <span className="text-sm font-semibold text-gray-800">{m.label}</span>
                       </div>
                       <div className="flex items-center gap-2 mt-1">
@@ -297,8 +361,8 @@ export default function Comptes({ userId }) {
                       </div>
                     </div>
                     <div className="text-lg font-semibold ml-4"
-                      style={{ color: isRevenu ? '#059669' : '#8B5E3C' }}>
-                      {isRevenu ? '+' : '-'}{parseFloat(m.montant).toFixed(2)} €
+                      style={{ color: isRevenu ? '#059669' : '#EF4444' }}>
+                      {isRevenu ? '+' : '−'}{parseFloat(m.montant).toFixed(2)} €
                     </div>
                   </div>
                   <div className="flex gap-2 mt-3">
@@ -321,6 +385,126 @@ export default function Comptes({ userId }) {
         </>
       )}
 
+      {/* ===================== VERSEMENTS ===================== */}
+      {tab === 'versements' && (
+        <>
+          {/* Config montant mensuel */}
+          <div className="bg-white rounded-2xl border border-stone-100 p-4 mb-4">
+            <div className="flex justify-between items-center">
+              <div>
+                <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide">Versement mensuel / associé</div>
+                <div className="text-lg font-semibold text-blue-600 mt-1">{versementMensuel.toFixed(2)} €</div>
+              </div>
+              <button onClick={() => { setEditVersement(!editVersement); setVersementInput(String(versementMensuel)) }}
+                className="px-3 py-1.5 rounded-xl text-sm border border-stone-200 text-gray-500 active:bg-stone-100">
+                Modifier
+              </button>
+            </div>
+            {editVersement && (
+              <div className="flex gap-2 mt-3 pt-3 border-t border-stone-100">
+                <input value={versementInput} onChange={e => setVersementInput(e.target.value)}
+                  type="number" step="0.01" placeholder="Montant mensuel €" autoFocus
+                  className="flex-1 border border-stone-200 rounded-xl px-3 py-2 text-sm focus:outline-none focus:border-nid-accent" />
+                <button onClick={saveVersementMensuel}
+                  className="px-4 py-2 rounded-xl text-sm font-medium text-white active:scale-95"
+                  style={{ background: '#2563EB' }}>OK</button>
+                <button onClick={() => setEditVersement(false)}
+                  className="px-3 py-2 rounded-xl text-sm text-gray-400 border border-stone-200">✕</button>
+              </div>
+            )}
+          </div>
+
+          {/* Mois navigation */}
+          <div className="flex items-center justify-between mb-4">
+            <button onClick={() => shiftMois(-1)}
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-white border border-stone-200 text-lg text-gray-500 active:bg-stone-100">‹</button>
+            <h3 className="text-base font-semibold text-gray-800">{versMoisLabel}</h3>
+            <button onClick={() => shiftMois(1)}
+              className="w-10 h-10 flex items-center justify-center rounded-full bg-white border border-stone-200 text-lg text-gray-500 active:bg-stone-100">›</button>
+          </div>
+
+          {/* Grille associés */}
+          <div className="bg-white rounded-2xl border border-stone-100 p-4 mb-4">
+            {versementsDuMois.map(({ profile: p, versement }) => {
+              const paid = !!versement
+              return (
+                <div key={p.id} className="flex items-center justify-between py-3 border-b border-stone-50 last:border-0">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-full flex items-center justify-center text-lg"
+                      style={{ background: p.bg }}>{p.petIcon}</div>
+                    <div>
+                      <div className="text-sm font-medium text-gray-800">{p.name}</div>
+                      <div className="text-xs text-gray-400">{versementMensuel.toFixed(2)} € attendu</div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    {paid && (
+                      <span className="text-xs text-gray-400">
+                        {versement.created_at ? format(new Date(versement.created_at), 'd MMM', { locale: fr }) : ''}
+                      </span>
+                    )}
+                    <button onClick={() => toggleVersement(p.id, versMois)}
+                      className="px-4 py-2 rounded-xl text-sm font-medium transition active:scale-95"
+                      style={paid
+                        ? { background: '#ECFDF5', color: '#059669', border: '1px solid #BBF7D0' }
+                        : { background: '#FEF2F2', color: '#DC2626', border: '1px solid #FECACA' }}>
+                      {paid ? '✓ Reçu' : '✗ En attente'}
+                    </button>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          {/* Récap du mois */}
+          <div className="rounded-2xl p-4 border"
+            style={{
+              background: totalMois >= attenduMois && attenduMois > 0 ? '#ECFDF5' : '#FEF3E2',
+              borderColor: totalMois >= attenduMois && attenduMois > 0 ? '#BBF7D0' : '#FDE68A'
+            }}>
+            <div className="flex justify-between items-center">
+              <div className="text-sm text-gray-600">Reçu ce mois</div>
+              <div className="text-lg font-semibold"
+                style={{ color: totalMois >= attenduMois && attenduMois > 0 ? '#059669' : '#D97706' }}>
+                {totalMois.toFixed(2)} € / {attenduMois.toFixed(2)} €
+              </div>
+            </div>
+            <div className="mt-2 h-2 bg-white rounded-full overflow-hidden">
+              <div className="h-full rounded-full transition-all duration-500"
+                style={{
+                  width: attenduMois > 0 ? `${Math.min(100, totalMois / attenduMois * 100)}%` : '0%',
+                  background: totalMois >= attenduMois && attenduMois > 0 ? '#059669' : '#F59E0B'
+                }} />
+            </div>
+          </div>
+
+          {/* Historique récent */}
+          <div className="mt-4">
+            <div className="text-xs font-semibold text-gray-400 uppercase tracking-wide mb-2">Historique des versements</div>
+            <div className="space-y-1.5">
+              {versements.slice(0, 10).map(v => {
+                const vp = getProfile(v.user_id)
+                return (
+                  <div key={v.id} className="bg-white rounded-xl border border-stone-100 px-3 py-2 flex justify-between items-center">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs px-2 py-0.5 rounded-full" style={{ background: vp.bg, color: vp.color }}>
+                        {vp.petIcon} {vp.name}
+                      </span>
+                      <span className="text-xs text-gray-400">{v.mois}</span>
+                    </div>
+                    <span className="text-sm font-semibold text-blue-600">+{parseFloat(v.montant).toFixed(2)} €</span>
+                  </div>
+                )
+              })}
+              {versements.length === 0 && (
+                <div className="text-center text-gray-400 text-sm py-4">Aucun versement enregistré</div>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ===================== ÉCHÉANCES ===================== */}
       {tab === 'echeances' && (
         <>
           <div className="bg-white rounded-2xl border border-stone-100 p-4 mb-4">
