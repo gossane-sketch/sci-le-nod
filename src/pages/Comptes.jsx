@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { getProfile, PROFILES, MONTHS_FR } from '../lib/profiles'
-import { format, parseISO, getDate } from 'date-fns'
+import { format, parseISO, getDate, getDaysInMonth } from 'date-fns'
 import { fr } from 'date-fns/locale'
 
 const PIN_DURATIONS = [
@@ -33,7 +33,7 @@ export default function Comptes({ userId }) {
   const [versementForm, setVersementForm] = useState(null) // { user_id, montant, date }
 
   useEffect(() => {
-    fetchAll()
+    syncEcheancesToDepenses().then(() => fetchAll())
     const ch1 = supabase.channel('dep5').on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, fetchAll).subscribe()
     const ch2 = supabase.channel('ech5').on('postgres_changes', { event: '*', schema: 'public', table: 'echeances' }, fetchAll).subscribe()
     const ch3 = supabase.channel('cfg5').on('postgres_changes', { event: '*', schema: 'public', table: 'compte_config' }, fetchAll).subscribe()
@@ -41,6 +41,60 @@ export default function Comptes({ userId }) {
     const ch5 = supabase.channel('vcfg5').on('postgres_changes', { event: '*', schema: 'public', table: 'versement_config' }, fetchAll).subscribe()
     return () => { supabase.removeChannel(ch1); supabase.removeChannel(ch2); supabase.removeChannel(ch3); supabase.removeChannel(ch4); supabase.removeChannel(ch5) }
   }, [])
+
+  // Synchronise les échéances actives → crée automatiquement les dépenses mensuelles
+  async function syncEcheancesToDepenses() {
+    try {
+      const now = new Date()
+      const todayDay = getDate(now)
+      const currentMonth = format(now, 'yyyy-MM')
+      const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      const prevMonth = format(prevDate, 'yyyy-MM')
+      const prevMonthDays = getDaysInMonth(prevDate)
+
+      const { data: activeEch } = await supabase.from('echeances').select('*').eq('actif', true)
+      if (!activeEch || activeEch.length === 0) return
+
+      const { data: existingAuto } = await supabase.from('depenses').select('echeance_id, mois_echeance')
+        .not('echeance_id', 'is', null)
+        .in('mois_echeance', [currentMonth, prevMonth])
+
+      const existing = new Set((existingAuto || []).map(d => `${d.echeance_id}_${d.mois_echeance}`))
+      const toInsert = []
+
+      for (const ech of activeEch) {
+        // Mois en cours : si le jour est passé
+        if (ech.jour_du_mois <= todayDay && !existing.has(`${ech.id}_${currentMonth}`)) {
+          toInsert.push({
+            label: `${ech.label} (auto)`,
+            montant: parseFloat(ech.montant),
+            par: 'system',
+            date: format(new Date(now.getFullYear(), now.getMonth(), Math.min(ech.jour_du_mois, getDaysInMonth(now))), 'yyyy-MM-dd'),
+            pinned: false, type: 'depense',
+            echeance_id: ech.id, mois_echeance: currentMonth
+          })
+        }
+        // Mois précédent : rattrapage si manquant
+        if (!existing.has(`${ech.id}_${prevMonth}`)) {
+          toInsert.push({
+            label: `${ech.label} (auto)`,
+            montant: parseFloat(ech.montant),
+            par: 'system',
+            date: format(new Date(prevDate.getFullYear(), prevDate.getMonth(), Math.min(ech.jour_du_mois, prevMonthDays)), 'yyyy-MM-dd'),
+            pinned: false, type: 'depense',
+            echeance_id: ech.id, mois_echeance: prevMonth
+          })
+        }
+      }
+
+      if (toInsert.length > 0) {
+        const { error } = await supabase.from('depenses').insert(toInsert)
+        if (error) console.error('syncEcheances error:', error)
+      }
+    } catch (err) {
+      console.error('syncEcheances exception:', err)
+    }
+  }
 
   async function fetchAll() {
     const [r1, r2, r3, r4, r5] = await Promise.all([
@@ -252,6 +306,10 @@ export default function Comptes({ userId }) {
               <span className="w-2 h-2 rounded-full bg-red-400" />
               Dépenses : {totalDepenses.toFixed(2)} €
             </div>
+            <div className="flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-amber-400" />
+              Dont échéances : {mouvements.filter(m => m.echeance_id).reduce((s, m) => s + parseFloat(m.montant || 0), 0).toFixed(2)} €
+            </div>
           </div>
           {editSolde && (
             <div className="flex gap-2 mt-3 pt-3 border-t border-stone-100">
@@ -367,6 +425,7 @@ export default function Comptes({ userId }) {
                     <div className="flex-1">
                       <div className="flex items-center gap-2">
                         {m.pinned && <span className="text-sm">📌</span>}
+                        {m.echeance_id && <span className="text-xs px-1.5 py-0.5 rounded bg-amber-100 text-amber-700">⚡ auto</span>}
                         <span className="text-sm font-semibold text-gray-800">{m.label}</span>
                       </div>
                       <div className="flex items-center gap-2 mt-1">

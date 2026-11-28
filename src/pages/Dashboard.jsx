@@ -1,7 +1,7 @@
 import { useState, useEffect } from 'react'
 import { supabase } from '../lib/supabase'
 import { getProfile, PROFILES } from '../lib/profiles'
-import { format, getDate, parseISO } from 'date-fns'
+import { format, getDate, parseISO, getDaysInMonth } from 'date-fns'
 import { fr } from 'date-fns/locale'
 
 export default function Dashboard({ userId, onNavigate }) {
@@ -12,8 +12,57 @@ export default function Dashboard({ userId, onNavigate }) {
   const [soldeInitial, setSoldeInitial] = useState(0)
   const [loading, setLoading] = useState(true)
 
+  // Synchronise les échéances actives → crée automatiquement les dépenses mensuelles
+  async function syncEcheancesToDepenses() {
+    try {
+      const now = new Date()
+      const todayDay = getDate(now)
+      const currentMonth = format(now, 'yyyy-MM')
+      const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+      const prevMonth = format(prevDate, 'yyyy-MM')
+      const prevMonthDays = getDaysInMonth(prevDate)
+
+      const { data: activeEch } = await supabase.from('echeances').select('*').eq('actif', true)
+      if (!activeEch || activeEch.length === 0) return
+
+      const { data: existingAuto } = await supabase.from('depenses').select('echeance_id, mois_echeance')
+        .not('echeance_id', 'is', null)
+        .in('mois_echeance', [currentMonth, prevMonth])
+
+      const existing = new Set((existingAuto || []).map(d => `${d.echeance_id}_${d.mois_echeance}`))
+      const toInsert = []
+
+      for (const ech of activeEch) {
+        if (ech.jour_du_mois <= todayDay && !existing.has(`${ech.id}_${currentMonth}`)) {
+          toInsert.push({
+            label: `${ech.label} (auto)`,
+            montant: parseFloat(ech.montant),
+            par: 'system', date: format(new Date(now.getFullYear(), now.getMonth(), Math.min(ech.jour_du_mois, getDaysInMonth(now))), 'yyyy-MM-dd'),
+            pinned: false, type: 'depense',
+            echeance_id: ech.id, mois_echeance: currentMonth
+          })
+        }
+        if (!existing.has(`${ech.id}_${prevMonth}`)) {
+          toInsert.push({
+            label: `${ech.label} (auto)`,
+            montant: parseFloat(ech.montant),
+            par: 'system', date: format(new Date(prevDate.getFullYear(), prevDate.getMonth(), Math.min(ech.jour_du_mois, prevMonthDays)), 'yyyy-MM-dd'),
+            pinned: false, type: 'depense',
+            echeance_id: ech.id, mois_echeance: prevMonth
+          })
+        }
+      }
+
+      if (toInsert.length > 0) {
+        await supabase.from('depenses').insert(toInsert)
+      }
+    } catch (err) {
+      console.error('syncEcheances exception:', err)
+    }
+  }
+
   useEffect(() => {
-    fetchAll()
+    syncEcheancesToDepenses().then(() => fetchAll())
     const ch1 = supabase.channel('dash-dep').on('postgres_changes', { event: '*', schema: 'public', table: 'depenses' }, fetchAll).subscribe()
     const ch2 = supabase.channel('dash-ech').on('postgres_changes', { event: '*', schema: 'public', table: 'echeances' }, fetchAll).subscribe()
     const ch3 = supabase.channel('dash-msg').on('postgres_changes', { event: '*', schema: 'public', table: 'messages' }, fetchAll).subscribe()
